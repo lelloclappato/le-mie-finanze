@@ -202,6 +202,13 @@ button { touch-action: manipulation; }
 }
 .modal-header { display: flex; align-items: center; justify-content: space-between; }
 
+/* conferma prima di eliminare */
+.confirm-delete {
+  display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px;
+  font-size: 13px; font-weight: 600; color: var(--negative); text-align: right; max-width: 100%;
+}
+.confirm-delete .btn { white-space: nowrap; }
+
 @media print {
   button { display: none !important; }
   body { background: #FFFFFF; color: #1E1D1B; }

@@ -78,7 +78,7 @@
     ['Vendite online', 'cart'], ['Investimenti', 'moneybag'], ['Vendita titoli', ''], ['Giroconti', ''], ['Altro', '']
   ], 'i').map(function (c) { if (isNeutralDefaultName(c.name, 'entrata')) c.neutral = true; return c; });
 
-  var APP_VERSION = '2.8';
+  var APP_VERSION = '2.9';
   var DATA_VERSION = 2;
   var BACKUP_REMINDER_DAYS = 30;
 
@@ -140,6 +140,7 @@
       newPaymentCategory: '', newPaymentRecurrence: 'none',
       newPaymentAccountId: '', newPaymentTime: '', newPaymentEndDate: '', newPaymentCustomValue: '1', newPaymentCustomUnit: 'months',
 
+      pendingDelete: null,
       editingUpcomingId: null, editPaymentLabel: '', editPaymentAmount: '', editPaymentDate: '',
       editPaymentCategory: '', editPaymentRecurrence: 'none',
       editPaymentAccountId: '', editPaymentTime: '', editPaymentEndDate: '', editPaymentCustomValue: '1', editPaymentCustomUnit: 'months',
@@ -365,6 +366,41 @@
       : esc(meta.initials);
     return '<div class="avatar" style="width:' + size + 'px;height:' + size + 'px;background:' + meta.color + ';font-size:' + Math.round(size * 0.36) + 'px;">' + inner + '</div>';
   }
+  // ---------- conferma prima di eliminare ----------
+  // Il primo tocco su X / Elimina non cancella: al posto del pulsante compare
+  // "Eliminare …? Sì, elimina / No". Solo "Sì, elimina" esegue la cancellazione.
+  var DELETE_CONFIRM = {
+    'remove-account': 'questo conto? I suoi movimenti restano',
+    'remove-tx': 'questo movimento?',
+    'remove-debt': 'questa voce?',
+    'remove-upcoming': 'questo pagamento futuro?',
+    'remove-holding': 'questa posizione?',
+    'remove-portfolio': 'questo portafoglio e tutte le sue posizioni?',
+    'remove-category': 'questa categoria?',
+    'remove-history': 'questo mese dallo storico?'
+  };
+  function pendingDeleteSelector(p) {
+    var sel = '[data-action="' + p.action + '"]';
+    if (p.id != null) sel += '[data-id="' + String(p.id).replace(/"/g, '') + '"]';
+    if (p.key != null) sel += '[data-key="' + String(p.key).replace(/"/g, '') + '"]';
+    if (p.cattype != null) sel += '[data-cattype="' + String(p.cattype).replace(/"/g, '') + '"]';
+    return sel;
+  }
+  function showDeleteConfirm() {
+    var p = state.pendingDelete;
+    if (!p) return;
+    var btn = document.querySelector(pendingDeleteSelector(p));
+    if (!btn) { state.pendingDelete = null; return; }
+    var box = document.createElement('span');
+    box.className = 'confirm-delete';
+    box.innerHTML = '<span>Eliminare ' + esc(DELETE_CONFIRM[p.action] || '?') + '</span>' +
+      '<span style="display:flex;gap:6px;"><button type="button" class="btn" data-action="confirm-delete" style="background:' + NEGATIVE + ';color:#fff;padding:6px 12px;">Sì, elimina</button>' +
+      '<button type="button" class="btn btn-ghost" data-action="cancel-delete" style="padding:6px 12px;">No</button></span>';
+    btn.replaceWith(box);
+    // se il pulsante è dentro una sezione richiudibile, la lascia aperta per mostrare la conferma
+    var det = box.closest('details'); if (det) det.open = true;
+  }
+
   function xIcon() {
     return '<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M1 1L11 11M11 1L1 11" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
   }
@@ -1728,7 +1764,13 @@
     html += '</div></div>';
     html += renderSettingsModal(s);
 
-    document.getElementById('app').innerHTML = html;
+    // le sezioni richiudibili (<details>) che erano aperte restano aperte dopo il ridisegno
+    var root = document.getElementById('app');
+    var openDetails = {};
+    Array.prototype.forEach.call(root.querySelectorAll('details[open] > summary'), function (sm) { openDetails[sm.textContent] = true; });
+    root.innerHTML = html;
+    Array.prototype.forEach.call(root.querySelectorAll('details > summary'), function (sm) { if (openDetails[sm.textContent]) sm.parentNode.open = true; });
+    showDeleteConfirm();
   }
 
   function gearIcon() {
@@ -2794,6 +2836,21 @@
     }
   }
 
+  function runDelete(p) {
+    var numId = p.id !== undefined ? (isNaN(Number(p.id)) ? p.id : Number(p.id)) : null;
+    switch (p.action) {
+      case 'remove-history': App.removeHistory(p.key); break;
+      case 'remove-account': App.removeAccount(numId); break;
+      case 'remove-debt': App.removeDebt(numId); break;
+      case 'remove-upcoming': App.removeUpcoming(numId); break;
+      case 'remove-holding': App.removeHolding(numId); break;
+      case 'remove-portfolio': App.removePortfolio(numId); break;
+      case 'remove-tx': App.removeTx(numId); break;
+      case 'remove-category': App.deleteCategory(p.id, p.cattype); break;
+      default: renderPreserveFocus();
+    }
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
     render();
 
@@ -2810,8 +2867,25 @@
     document.addEventListener('click', function (e) {
       if (e.target.classList && e.target.classList.contains('modal-backdrop')) { App.closeSettings(); return; }
       var el = e.target.closest('[data-action]');
+      var action = el ? el.dataset.action : null;
+      if (action === 'confirm-delete' && state.pendingDelete) {
+        var pd = state.pendingDelete;
+        state.pendingDelete = null;
+        runDelete(pd);
+        return;
+      }
+      if (state.pendingDelete) {
+        // qualsiasi altro tocco annulla la richiesta di conferma
+        state.pendingDelete = null;
+        if (action === 'cancel-delete' || !el || !DELETE_CONFIRM[action]) { renderPreserveFocus(); if (!el || action === 'cancel-delete') return; }
+      }
       if (!el) return;
-      var action = el.dataset.action;
+      if (DELETE_CONFIRM[action]) {
+        var d = el.dataset;
+        state.pendingDelete = { action: action, id: d.id, key: d.key, cattype: d.cattype };
+        renderPreserveFocus();
+        return;
+      }
       var id = el.dataset.id;
       var numId = id !== undefined ? (isNaN(Number(id)) ? id : Number(id)) : null;
       switch (action) {
