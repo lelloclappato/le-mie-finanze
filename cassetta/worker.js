@@ -95,6 +95,9 @@ function leggiNotifica(titolo, testo) {
   const tutto = ((titolo || '') + ' · ' + (testo || '')).replace(/\s+/g, ' ').trim();
   const corpo = (testo || titolo || '').replace(/\s+/g, ' ').trim();
   if (/rifiutat|declined|non (è )?riuscit|fallit|negat|insufficient/i.test(tutto)) return { esito: 'ignorata', motivo: 'pagamento non riuscito' };
+  // richieste di conferma (3D Secure, codici, accessi): il pagamento vero arriva con un'altra notifica
+  if (/autorizz|conferm|approva|codice|otp|password|accesso|login|verifica|sicurezza|3d ?secure/i.test(tutto) && !/hai pagato|pagamento effettuato|addebitat/i.test(tutto))
+    return { esito: 'ignorata', motivo: 'richiesta di conferma, non un pagamento' };
   if (/bonifico|accredit|ricevut|incoming|stipendio|interess|dividend|saveback|piano d.accumulo|savings plan/i.test(tutto) && !/rimbors|refund/i.test(tutto))
     return { esito: 'ignorata', motivo: 'non è un pagamento con la carta' };
   const m = RE_IMPORTO.exec(corpo) || RE_IMPORTO.exec(tutto);
@@ -104,7 +107,7 @@ function leggiNotifica(titolo, testo) {
   const tipo = /rimbors|refund|stornat/i.test(tutto) ? 'entrata' : 'uscita';
   // esercente: quello che segue l'importo ("presso X", "da X", "a X"), altrimenti quello che lo precede
   let dopo = corpo.slice(corpo.indexOf(m[0]) + m[0].length);
-  dopo = dopo.replace(/^\s*(?:€|eur)?\s*(?:presso|da|dal|dalla|al|alla|a|at|to|su|bei|in)\s+/i, '');
+  dopo = dopo.replace(/^\s*(?:€|eur)?\s*(?:con (?:la )?carta(?: [a-z]+)?\s+)?(?:presso|da|dal|dalla|al|alla|a|at|to|su|bei|in)\s+/i, '');
   dopo = dopo.split(/\s+(?:con (?:la )?carta|alle|il giorno|tramite|via)\b|[.!·|]/i)[0].trim();
   let esercente = dopo;
   if (!esercente || esercente.length < 2) {
