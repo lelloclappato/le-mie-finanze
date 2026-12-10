@@ -78,7 +78,7 @@
     ['Vendite online', 'cart'], ['Investimenti', 'moneybag'], ['Vendita titoli', ''], ['Giroconti', ''], ['Altro', '']
   ], 'i').map(function (c) { if (isNeutralDefaultName(c.name, 'entrata')) c.neutral = true; return c; });
 
-  var APP_VERSION = '2.9';
+  var APP_VERSION = '3.0';
   var DATA_VERSION = 2;
   var BACKUP_REMINDER_DAYS = 30;
 
@@ -89,9 +89,9 @@
   var CUSTOM_UNIT_LABELS = { days: 'giorni', weeks: 'settimane', months: 'mesi' };
 
   var PERSIST_KEYS = ['accounts', 'debts', 'upcoming', 'portfolio', 'portfolios', 'transactions', 'goal', 'expenseCategories', 'incomeCategories',
-    'twelveDataApiKey', 'alphaVantageApiKey', 'history', 'transferLog', 'lastBackupAt', 'dataVersion'];
+    'twelveDataApiKey', 'alphaVantageApiKey', 'history', 'transferLog', 'lastBackupAt', 'dataVersion', 'cassettaKey'];
   // Chiavi API: restano sul telefono, non finiscono mai nel file di backup.
-  var SECRET_KEYS = ['twelveDataApiKey', 'alphaVantageApiKey'];
+  var SECRET_KEYS = ['twelveDataApiKey', 'alphaVantageApiKey', 'cassettaKey'];
 
   var CRYPTO_ID_MAP = {
     btc: 'bitcoin', bitcoin: 'bitcoin',
@@ -167,7 +167,9 @@
       mergingCatId: null, mergingCatType: null, mergeTargetId: '',
 
       showResetConfirm: false, resetCodeInput: '', resetError: '',
-      backupError: '', backupPreview: null
+      backupError: '', backupPreview: null,
+
+      cassettaKey: '', cassettaKeyInput: '', cassettaStato: '', cassettaAvviso: null
     };
   }
 
@@ -247,6 +249,7 @@
     if (!Array.isArray(state.history)) state.history = [];
     if (!Array.isArray(state.transferLog)) state.transferLog = [];
     if (typeof state.alphaVantageApiKey !== 'string') state.alphaVantageApiKey = '';
+    if (typeof state.cassettaKey !== 'string') state.cassettaKey = '';
     if ((state.dataVersion || 1) < 2) {
       // v2: giroconti e compravendita titoli non contano più come spese/entrate
       var fix = function (list, type, extraNames) {
@@ -1749,6 +1752,7 @@
     html += '<div class="page"><div class="wrap">';
     html += renderUpdateBanner(s);
     html += renderSyncBanner();
+    html += renderCassettaBanner(s);
     html += renderHeader(s, netWorth, totalAccounts, totalPortfolio, totalDebt, totalCredit, urgent.length, urgentTotal, goalPct);
     html += renderBackupReminder(s);
     html += renderInsights(s, totalAccounts, totalDebt, monthlyIncome, monthlyExpense, isNeutral);
@@ -1784,6 +1788,7 @@
       '<div class="modal-header"><div class="section-title">Impostazioni</div><button class="icon-btn" data-action="close-settings" aria-label="Chiudi">' + xIcon() + '</button></div>' +
       renderThemePanel(s) +
       renderSyncPanel(s) +
+      renderCassettaPanel(s) +
       renderBackupPanel(s) +
       renderResetPanel(s) +
       '</div></div>';
@@ -1861,6 +1866,115 @@
     return html + '</div>';
   }
   // in cima alla pagina, quando l'accesso a Google è scaduto
+  // ---------- cassetta delle spese da Claude ----------
+  // Gabriele scrive le spese a Claude in chat; Claude le mette in una "cassetta" su Cloudflare
+  // (codice in cassetta/worker.js) e l'app le preleva da sola alla prima apertura con internet.
+  // La chiave per leggerla resta solo su questo dispositivo (come le chiavi API: niente backup, niente sincronizzazione).
+  var CASSETTA_URL = 'https://cassetta-finanze.debartologabriele2005-e41.workers.dev';
+  var cassettaOccupata = false, cassettaUltimo = 0;
+
+  // Aggiunge i movimenti arrivati dalla cassetta. Ogni movimento ha un id fisso ("c-…"): se c'è già
+  // (per esempio portato da un altro dispositivo con la sincronizzazione) non viene aggiunto di nuovo.
+  function aggiungiDaCassetta(movimenti) {
+    var tx = state.transactions.slice(), accounts = state.accounts.slice();
+    var exp = state.expenseCategories.slice(), inc = state.incomeCategories.slice();
+    var aggiunti = [], ids = [];
+    var stesso = function (a, b) { return String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase(); };
+    (movimenti || []).forEach(function (m) {
+      if (!m || !m.id) return;
+      ids.push(m.id);
+      var txId = 'c-' + m.id;
+      if (tx.some(function (t) { return t.id === txId; })) return;
+      var tipo = m.tipo === 'entrata' ? 'entrata' : 'uscita';
+      var importo = round2(m.importo);
+      if (!(importo > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(m.data || '')) return;
+      var lista = tipo === 'entrata' ? inc : exp;
+      var cat = lista.find(function (c) { return stesso(c.name, m.categoria); });
+      if (!cat) {
+        cat = { id: uid(), name: String(m.categoria || 'Altro').trim() || 'Altro', color: CATEGORY_PALETTE[lista.length % CATEGORY_PALETTE.length], icon: '' };
+        lista.push(cat);
+      }
+      var acc = m.conto ? accounts.find(function (a) { return stesso(a.name, m.conto) || stesso(a.bank, m.conto); }) : null;
+      var accId = acc ? acc.id : null;
+      if (accId) {
+        accounts = accounts.map(function (a) { return a.id === accId ? Object.assign({}, a, { balance: round2(a.balance + (tipo === 'entrata' ? importo : -importo)) }) : a; });
+      }
+      tx.push({ id: txId, category: cat.name, amount: importo, type: tipo, date: m.data, note: m.nota || '', accountId: accId, daClaude: true });
+      aggiunti.push({ nota: m.nota || cat.name, importo: importo, tipo: tipo, conto: acc ? acc.name : '' });
+    });
+    return { tx: tx, accounts: accounts, exp: exp, inc: inc, aggiunti: aggiunti, ids: ids };
+  }
+
+  function chiamaCassetta(percorso, corpo) {
+    var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var t = ctrl ? setTimeout(function () { ctrl.abort(); }, 10000) : null;
+    return fetch(CASSETTA_URL + percorso, {
+      method: 'POST', cache: 'no-store',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + state.cassettaKey },
+      body: JSON.stringify(corpo), signal: ctrl ? ctrl.signal : undefined
+    }).then(function (r) {
+      if (t) clearTimeout(t);
+      return r.json().catch(function () { return {}; }).then(function (j) { return { stato: r.status, j: j }; });
+    }, function (e) { if (t) clearTimeout(t); throw e; });
+  }
+
+  function controllaCassetta(forza) {
+    if (!state.cassettaKey || cassettaOccupata) return;
+    if (!forza && Date.now() - cassettaUltimo < 20000) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) { if (forza) update({ cassettaStato: 'Sei senza connessione: riprovo alla prossima apertura.' }); return; }
+    cassettaOccupata = true; cassettaUltimo = Date.now();
+    var nomi = function (l) { return l.map(function (c) { return c.name; }); };
+    chiamaCassetta('/prendi', {
+      conti: state.accounts.map(function (a) { return a.name; }),
+      categorie: { uscita: nomi(state.expenseCategories), entrata: nomi(state.incomeCategories) }
+    }).then(function (r) {
+      if (r.stato === 401) { cassettaOccupata = false; update({ cassettaStato: 'La chiave non è giusta: controllala nelle impostazioni.' }); return; }
+      if (r.stato !== 200 || !Array.isArray(r.j.movimenti)) { cassettaOccupata = false; update({ cassettaStato: 'La cassetta non risponde bene (' + r.stato + '): riprovo più tardi.' }); return; }
+      var ora = new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+      if (!r.j.movimenti.length) { cassettaOccupata = false; update({ cassettaStato: 'Controllata alle ' + ora + ': niente di nuovo.' }); return; }
+      var esito = aggiungiDaCassetta(r.j.movimenti);
+      var p = { cassettaStato: 'Controllata alle ' + ora + ': ' + (esito.aggiunti.length === 1 ? '1 movimento aggiunto.' : esito.aggiunti.length + ' movimenti aggiunti.') };
+      if (esito.aggiunti.length) {
+        Object.assign(p, { transactions: esito.tx, accounts: esito.accounts, expenseCategories: esito.exp, incomeCategories: esito.inc, cassettaAvviso: esito.aggiunti });
+      }
+      update(p);
+      // solo dopo averli salvati si tolgono dalla cassetta; se questo passo non riesce, al prossimo giro
+      // tornano ma vengono saltati perché il loro id è già tra i movimenti
+      return chiamaCassetta('/fatto', { ids: esito.ids }).then(function () { cassettaOccupata = false; }, function () { cassettaOccupata = false; });
+    }).catch(function () {
+      cassettaOccupata = false;
+      update({ cassettaStato: 'Non riesco a raggiungere la cassetta: riprovo alla prossima apertura.' });
+    });
+  }
+
+  function renderCassettaBanner(s) {
+    var a = s.cassettaAvviso;
+    if (!a || !a.length) return '';
+    var righe = a.slice(0, 6).map(function (m) {
+      return '<li>' + esc(m.nota) + ' &middot; <strong>' + (m.tipo === 'entrata' ? '+' : '−') + fmt(m.importo) + '</strong>' + (m.conto ? ' <span class="muted">(' + esc(m.conto) + ')</span>' : '') + '</li>';
+    }).join('') + (a.length > 6 ? '<li class="muted">e altri ' + (a.length - 6) + '</li>' : '');
+    return '<div class="card" role="status" style="padding:14px 16px;gap:8px;border-color:rgba(var(--accent-rgb),0.4);background:rgba(var(--accent-rgb),0.07);">' +
+      '<div class="row"><div style="font-size:13px;font-weight:600;">Aggiunti da Claude: ' + (a.length === 1 ? '1 movimento' : a.length + ' movimenti') + '</div>' +
+      '<button class="icon-btn" data-action="chiudi-avviso-cassetta" aria-label="Chiudi avviso">' + xIcon() + '</button></div>' +
+      '<ul style="margin:0;padding-left:18px;font-size:13px;display:flex;flex-direction:column;gap:3px;">' + righe + '</ul></div>';
+  }
+
+  function renderCassettaPanel(s) {
+    var html = '<div class="card"><div class="section-title">Spese da Claude</div>' +
+      '<div class="muted" style="font-size:12px;">Scrivi le spese a Claude in chat: lui le mette in una cassetta e l\'app le aggiunge da sola tra i movimenti la prossima volta che la apri con internet. La chiave resta solo su questo dispositivo.</div>';
+    if (!s.cassettaKey) {
+      html += '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">' +
+        '<input class="text-input" type="password" autocomplete="off" data-field="cassettaKeyInput" value="' + esc(s.cassettaKeyInput) + '" placeholder="Chiave per leggere" style="flex:1 1 180px;">' +
+        '<button class="btn btn-primary" data-action="cassetta-salva-chiave">Salva</button></div>';
+    } else {
+      if (s.cassettaStato) html += '<div style="font-size:13px;font-weight:600;" role="status">' + esc(s.cassettaStato) + '</div>';
+      html += '<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">' +
+        '<button class="btn btn-dark" data-action="cassetta-controlla">Controlla adesso</button>' +
+        '<button class="btn-link" data-action="cassetta-togli-chiave">Togli la chiave da questo dispositivo</button></div>';
+    }
+    return html + '</div>';
+  }
+
   function renderSyncBanner() {
     if (!sincro || !sincro.disponibile || sincro.stato().fase !== 'da-riconnettere') return '';
     return '<div class="card" style="flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:12px 16px;border-style:dashed;">' +
@@ -2853,6 +2967,10 @@
 
   document.addEventListener('DOMContentLoaded', function () {
     render();
+    // spese scritte a Claude: all'apertura e ogni volta che l'app torna in primo piano
+    controllaCassetta(true);
+    document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') controllaCassetta(false); });
+    window.addEventListener('online', function () { controllaCassetta(false); });
 
     // In modalità "Auto" segue live il tema del telefono, anche senza ricaricare la pagina.
     try {
@@ -2943,6 +3061,16 @@
         case 'print-page': App.printPage(); break;
         case 'export-backup': App.exportBackup(); break;
         case 'reload-app': window.location.reload(); break;
+        case 'cassetta-salva-chiave': {
+          var k = String(state.cassettaKeyInput || '').trim();
+          if (!k) break;
+          update({ cassettaKey: k, cassettaKeyInput: '', cassettaStato: 'Controllo la cassetta…' });
+          controllaCassetta(true);
+          break;
+        }
+        case 'cassetta-controlla': update({ cassettaStato: 'Controllo la cassetta…' }); controllaCassetta(true); break;
+        case 'cassetta-togli-chiave': update({ cassettaKey: '', cassettaStato: '' }); break;
+        case 'chiudi-avviso-cassetta': update({ cassettaAvviso: null }); break;
         case 'sync-connect': case 'sync-now':
           if (sincro) sincro.collega().then(function (st) { if (st.errore) alert(st.errore); renderPreserveFocus(); });
           break;
