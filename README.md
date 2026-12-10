@@ -57,6 +57,16 @@ Il codice è in `sincro/` (uguale in tutte le mie app: `registro.js` capisce cos
 (cosa si sincronizza in questa app). L'ID client OAuth del progetto Google Cloud "Le mie app" è in `sincronizzazione.js`:
 è pubblico. Il *client secret* non serve e non va mai messo nel codice.
 
+## Saldi dei conti (dalla v3.3)
+
+Il saldo di un conto non è più un numero salvato che ogni operazione sposta: è sempre **saldo di partenza + entrate − uscite**
+dei movimenti di quel conto. Prima, con telefono e computer sincronizzati, vinceva l'ultimo saldo salvato e i movimenti
+aggiunti sull'altro dispositivo potevano non entrare nel saldo (a dicembre 2026 su Trade Republic mancavano così circa 1.090 €).
+- **Giroconto** crea due movimenti "Giroconti" (fuori dai totali): uno in uscita e uno in entrata.
+- **Modifica saldo** (tocca il saldo del conto) sposta solo il saldo di partenza: i movimenti restano.
+- Al primo avvio della v3.3 il saldo di partenza viene ricavato dal saldo attuale: nessun numero cambia.
+- Claude può allineare un conto al saldo vero dell'estratto conto con una voce "saldo" nella cassetta.
+
 ## La cassetta delle spese (scriverle a Claude in chat)
 
 Scrivi a Claude, nel progetto Second Brain, una spesa come "12,50 Eurospin con Trade Republic": Claude la mette

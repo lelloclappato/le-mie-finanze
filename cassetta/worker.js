@@ -15,6 +15,7 @@
 //   GET  /elenco  (CHIAVE_SCRIVI)                                       → quello che l'app ha lasciato (conti, categorie,
 //                                                                          pagamenti futuri, movimenti recenti) + spese in attesa + mail già viste
 //                 genere "correzione" { id, genere, rif, categoria } = cambia la categoria del movimento rif (id nell'app)
+//                 genere "saldo" { id, genere, conto, importo } = il saldo vero del conto: l'app si allinea
 //   POST /visto   (CHIAVE_SCRIVI) { ids: [...] }                       → segna mail già controllate (ne ricorda 1000)
 //   POST /notifica (CHIAVE_SCRIVI) { titolo, testo, conto }             → la notifica di un pagamento con la carta (dal
 //                 telefono, con MacroDroid): se è un pagamento diventa un movimento con la categoria da indovinare
@@ -59,6 +60,12 @@ function controlla(m) {
   if (!m || typeof m !== 'object') return null;
   const id = testo(m.id, 64);
   if (!/^[a-z0-9-]{8,64}$/.test(id)) return null;
+  if (m.genere === 'saldo') {
+    // saldo vero di un conto (da estratto conto): l'app sposta il saldo di partenza perché torni uguale
+    const conto = testo(m.conto, 60), importo = Math.round(Number(m.importo) * 100) / 100;
+    if (!conto || !isFinite(importo) || Math.abs(importo) > 100000000) return null;
+    return { id, genere: 'saldo', conto, importo, messo: new Date().toISOString() };
+  }
   if (m.genere === 'correzione') {
     const rif = testo(m.rif, 100), categoria = testo(m.categoria, 60);
     if (!/^[A-Za-z0-9_-]{1,100}$/.test(rif) || !categoria) return null;
@@ -237,6 +244,7 @@ export default {
         const info = {
           conti: nomi(corpo.conti),
           categorie: { uscita: nomi(corpo.categorie.uscita), entrata: nomi(corpo.categorie.entrata) },
+          saldi: (Array.isArray(corpo.saldi) ? corpo.saldi : []).slice(0, 50).filter(x => x && typeof x === 'object').map(x => ({ nome: testo(x.nome, 60), importo: Math.round(Number(x.importo) * 100) / 100, escluso: x.escluso === true })),
           pagamenti: righe(corpo.pagamenti, 200),
           movimenti: righe(corpo.movimenti, 600),
           aggiornato: new Date().toISOString()

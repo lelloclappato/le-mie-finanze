@@ -78,7 +78,7 @@
     ['Vendite online', 'cart'], ['Investimenti', 'moneybag'], ['Vendita titoli', ''], ['Giroconti', ''], ['Altro', '']
   ], 'i').map(function (c) { if (isNeutralDefaultName(c.name, 'entrata')) c.neutral = true; return c; });
 
-  var APP_VERSION = '3.2';
+  var APP_VERSION = '3.3';
   var DATA_VERSION = 2;
   var BACKUP_REMINDER_DAYS = 30;
 
@@ -248,6 +248,9 @@
   function migrate() {
     if (!Array.isArray(state.history)) state.history = [];
     if (!Array.isArray(state.transferLog)) state.transferLog = [];
+    if (!Array.isArray(state.accounts)) state.accounts = [];
+    if (!Array.isArray(state.transactions)) state.transactions = [];
+    ricalcolaSaldi(); // v3.3: ai conti senza saldo di partenza lo si ricava dal saldo attuale (nessun numero cambia)
     if (typeof state.alphaVantageApiKey !== 'string') state.alphaVantageApiKey = '';
     if (typeof state.cassettaKey !== 'string') state.cassettaKey = '';
     if ((state.dataVersion || 1) < 2) {
@@ -299,8 +302,40 @@
     s.history = hist;
   }
 
+  // ---------- saldi dei conti ----------
+  // Dalla v3.3 il saldo di un conto NON è più un numero che ogni operazione sposta: è sempre
+  // saldo di partenza (startBalance) + entrate − uscite dei suoi movimenti. Così, se telefono e computer
+  // aggiungono movimenti allo stesso conto, dopo la sincronizzazione il saldo torna giusto da solo
+  // (prima vinceva l'ultimo saldo salvato e i movimenti dell'altro dispositivo potevano "sparire" dal saldo).
+  function sommaMovimenti(accId, tx) {
+    var t = 0;
+    (tx || state.transactions).forEach(function (m) { if (m.accountId === accId) t += (m.type === 'entrata' ? 1 : -1) * (Number(m.amount) || 0); });
+    return t;
+  }
+  function ricalcolaSaldi() {
+    var cambiato = false;
+    var accounts = (state.accounts || []).map(function (a) {
+      var somma = sommaMovimenti(a.id);
+      var start = typeof a.startBalance === 'number' ? a.startBalance : round2((Number(a.balance) || 0) - somma);
+      var saldo = round2(start + somma);
+      if (start === a.startBalance && saldo === a.balance) return a;
+      cambiato = true;
+      return Object.assign({}, a, { startBalance: start, balance: saldo });
+    });
+    if (cambiato) state.accounts = accounts;
+  }
+  // porta il saldo calcolato di un conto a un valore preciso, cambiando solo il saldo di partenza
+  function impostaSaldo(accounts, accId, valore, tx) {
+    return accounts.map(function (a) {
+      if (a.id !== accId) return a;
+      var start = round2(valore - sommaMovimenti(a.id, tx));
+      return Object.assign({}, a, { startBalance: start, balance: round2(valore) });
+    });
+  }
+
   function save() {
     try {
+      ricalcolaSaldi();
       updateHistorySnapshot();
       var data = {};
       PERSIST_KEYS.forEach(function (k) { data[k] = state[k]; });
@@ -996,7 +1031,7 @@
       // Il nome è facoltativo: se manca, si usa la banca (che quindi deve esserci).
       if ((!name && !bank) || state.newAccountBalance === '') return;
       update({
-        accounts: state.accounts.concat([{ id: uid(), name: name || bank, bank: bank, balance: numVal(state.newAccountBalance) || 0, excludeFromTotal: false }]),
+        accounts: state.accounts.concat([{ id: uid(), name: name || bank, bank: bank, balance: numVal(state.newAccountBalance) || 0, startBalance: numVal(state.newAccountBalance) || 0, excludeFromTotal: false }]),
         newAccountName: '', newAccountBank: '', newAccountBalance: '', showAddAccount: false
       });
     },
@@ -1011,19 +1046,28 @@
     saveEditBalance: function (id) {
       var val = numVal(state.editAccountBalanceInput);
       if (isNaN(val)) { update({ editingAccountId: null }); return; }
-      update({ accounts: state.accounts.map(function (a) { return a.id === id ? Object.assign({}, a, { balance: val }) : a; }), editingAccountId: null, editAccountBalanceInput: '' });
+      // "Modifica saldo": si sposta il saldo di partenza, i movimenti restano come sono
+      update({ accounts: impostaSaldo(state.accounts, id, val), editingAccountId: null, editAccountBalanceInput: '' });
     },
 
     toggleTransfer: function () { update({ showTransfer: !state.showTransfer, transferFrom: '', transferTo: '', transferAmount: '' }); },
     doTransfer: function () {
       var amt = numVal(state.transferAmount);
       if (!state.transferFrom || !state.transferTo || state.transferFrom === state.transferTo || !amt || amt <= 0) return;
+      // il giroconto diventa due movimenti "Giroconti" (fuori dai totali): resta traccia e i saldi tornano sempre
+      var da = state.accounts.find(function (a) { return String(a.id) === String(state.transferFrom); });
+      var a2 = state.accounts.find(function (a) { return String(a.id) === String(state.transferTo); });
+      if (!da || !a2) return;
+      var oggi = isoFromDate(new Date());
+      var assicura = function (lista) {
+        return lista.some(function (c) { return c.name === 'Giroconti'; }) ? lista : lista.concat([{ id: uid(), name: 'Giroconti', color: '#6B6862', icon: '', neutral: true }]);
+      };
       update({
-        accounts: state.accounts.map(function (a) {
-          if (String(a.id) === String(state.transferFrom)) return Object.assign({}, a, { balance: a.balance - amt });
-          if (String(a.id) === String(state.transferTo)) return Object.assign({}, a, { balance: a.balance + amt });
-          return a;
-        }),
+        expenseCategories: assicura(state.expenseCategories), incomeCategories: assicura(state.incomeCategories),
+        transactions: state.transactions.concat([
+          { id: uid(), category: 'Giroconti', amount: round2(amt), type: 'uscita', date: oggi, note: 'Giroconto verso ' + a2.name, accountId: da.id },
+          { id: uid(), category: 'Giroconti', amount: round2(amt), type: 'entrata', date: oggi, note: 'Giroconto da ' + da.name, accountId: a2.id }
+        ]),
         showTransfer: false, transferFrom: '', transferTo: '', transferAmount: ''
       });
     },
@@ -1901,6 +1945,7 @@
     var aggiunti = [], ids = [];
     var stesso = function (a, b) { return String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase(); };
     var upcoming = state.upcoming.slice();
+    var saldi = [];
     (movimenti || []).forEach(function (m) {
       if (!m || !m.id) return;
       ids.push(m.id);
@@ -1908,6 +1953,12 @@
       // già arrivato (anche come pagamento futuro, o già diventato movimento alla scadenza): si salta
       if (tx.some(function (t) { return t.id === txId || String(t.id).indexOf('auto-' + txId + '-') === 0; })) return;
       if (upcoming.some(function (u) { return u.id === txId; })) return;
+      if (m.genere === 'saldo') {
+        // saldo vero del conto (da estratto conto): si applica alla fine, dopo tutti i movimenti di questo giro
+        var accS = accounts.find(function (a) { return stesso(a.name, m.conto) || stesso(a.bank, m.conto); });
+        if (accS) { saldi.push({ id: accS.id, valore: round2(m.importo) }); aggiunti.push({ nota: 'Saldo di ' + accS.name + ' allineato al conto vero', importo: m.importo, tipo: 'entrata', conto: '', saldo: true }); }
+        return;
+      }
       if (m.genere === 'correzione') {
         // cambia la categoria di un movimento già nell'app (es. uno "da controllare")
         var i = tx.findIndex(function (t) { return t.id === m.rif; });
@@ -1953,6 +2004,7 @@
       tx.push(nuovo);
       aggiunti.push({ nota: (m.nota || cat.name) + (m.indovina ? ' (' + cat.name + (controllare ? ', da controllare' : '') + ')' : ''), importo: importo, tipo: tipo, conto: acc ? acc.name : '' });
     });
+    saldi.forEach(function (x) { accounts = impostaSaldo(accounts, x.id, x.valore, tx); });
     return { tx: tx, accounts: accounts, exp: exp, inc: inc, upcoming: upcoming, aggiunti: aggiunti, ids: ids };
   }
 
@@ -1980,6 +2032,7 @@
     // per Claude: cosa è già programmato o segnato, così non propone doppioni (le bollette lette dalla posta)
     chiamaCassetta('/prendi', {
       conti: state.accounts.map(function (a) { return a.name; }),
+      saldi: state.accounts.map(function (a) { return { nome: a.name, importo: a.balance, escluso: !!a.excludeFromTotal }; }),
       categorie: { uscita: nomi(state.expenseCategories), entrata: nomi(state.incomeCategories) },
       pagamenti: state.upcoming.map(function (u) {
         return { nome: u.label, importo: u.amount, data: u.date, categoria: u.category || '', conto: nomeConto(u.accountId), ricorrenza: u.recurrence || 'none', fino: u.endDate || '' };
@@ -2017,6 +2070,7 @@
     if (!a || !a.length) return '';
     var righe = a.slice(0, 6).map(function (m) {
       if (m.correzione) return '<li>Categoria corretta: ' + esc(m.nota) + '</li>';
+      if (m.saldo) return '<li>' + esc(m.nota) + ': <strong>' + fmt(m.importo) + '</strong></li>';
       return '<li>' + esc(m.nota) + ' &middot; <strong>' + (m.tipo === 'entrata' ? '+' : '−') + fmt(m.importo) + '</strong>' + (m.conto ? ' <span class="muted">(' + esc(m.conto) + ')</span>' : '') +
         (m.scadenza ? ' <span class="muted">&middot; programmato per il ' + esc(fmtDate(m.scadenza)) + '</span>' : '') + '</li>';
     }).join('') + (a.length > 6 ? '<li class="muted">e altri ' + (a.length - 6) + '</li>' : '');
