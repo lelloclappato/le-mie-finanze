@@ -1956,7 +1956,12 @@
       if (m.genere === 'saldo') {
         // saldo vero del conto (da estratto conto): si applica alla fine, dopo tutti i movimenti di questo giro
         var accS = accounts.find(function (a) { return stesso(a.name, m.conto) || stesso(a.bank, m.conto); });
-        if (accS) { saldi.push({ id: accS.id, valore: round2(m.importo) }); aggiunti.push({ nota: 'Saldo di ' + accS.name + ' allineato al conto vero', importo: m.importo, tipo: 'entrata', conto: '', saldo: true }); }
+        if (!accS) {
+          // conto nuovo (es. Revolut): lo si crea a zero, poi il saldo lo porta al valore giusto
+          accS = { id: uid(), name: String(m.conto).trim(), bank: String(m.conto).trim(), balance: 0, startBalance: 0, excludeFromTotal: false };
+          accounts = accounts.concat([accS]);
+        }
+        saldi.push({ id: accS.id, valore: round2(m.importo), differenza: m.differenza || null, mid: m.id, nome: accS.name });
         return;
       }
       if (m.genere === 'correzione') {
@@ -2004,7 +2009,22 @@
       tx.push(nuovo);
       aggiunti.push({ nota: (m.nota || cat.name) + (m.indovina ? ' (' + cat.name + (controllare ? ', da controllare' : '') + ')' : ''), importo: importo, tipo: tipo, conto: acc ? acc.name : '' });
     });
-    saldi.forEach(function (x) { accounts = impostaSaldo(accounts, x.id, x.valore, tx); });
+    saldi.forEach(function (x) {
+      var acc = accounts.find(function (a) { return a.id === x.id; });
+      var start = typeof acc.startBalance === 'number' ? acc.startBalance : round2((Number(acc.balance) || 0) - sommaMovimenti(acc.id, state.transactions));
+      var scarto = round2(x.valore - (start + sommaMovimenti(acc.id, tx)));
+      if (x.differenza && Math.abs(scarto) >= 0.01) {
+        // lo scarto diventa un movimento vero (es. "Libri ai mercatini" pagati in contanti e mai segnati)
+        var tipoD = scarto < 0 ? 'uscita' : 'entrata';
+        var listaD = tipoD === 'entrata' ? inc : exp;
+        var catD = listaD.find(function (c) { return stesso(c.name, x.differenza.categoria); });
+        if (!catD) { catD = { id: uid(), name: String(x.differenza.categoria).trim(), color: CATEGORY_PALETTE[listaD.length % CATEGORY_PALETTE.length], icon: '' }; listaD.push(catD); }
+        tx.push({ id: 'c-' + x.mid + '-diff', category: catD.name, amount: Math.abs(scarto), type: tipoD, date: x.differenza.data, note: x.differenza.nota || '', accountId: acc.id, daClaude: true });
+        aggiunti.push({ nota: (x.differenza.nota || catD.name) + ' (' + x.nome + ')', importo: Math.abs(scarto), tipo: tipoD, conto: x.nome });
+      }
+      accounts = impostaSaldo(accounts, x.id, x.valore, tx);
+      aggiunti.push({ nota: 'Saldo di ' + x.nome + ' allineato al conto vero', importo: x.valore, tipo: 'entrata', conto: '', saldo: true });
+    });
     return { tx: tx, accounts: accounts, exp: exp, inc: inc, upcoming: upcoming, aggiunti: aggiunti, ids: ids };
   }
 

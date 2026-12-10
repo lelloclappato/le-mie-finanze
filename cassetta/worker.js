@@ -15,7 +15,8 @@
 //   GET  /elenco  (CHIAVE_SCRIVI)                                       → quello che l'app ha lasciato (conti, categorie,
 //                                                                          pagamenti futuri, movimenti recenti) + spese in attesa + mail già viste
 //                 genere "correzione" { id, genere, rif, categoria } = cambia la categoria del movimento rif (id nell'app)
-//                 genere "saldo" { id, genere, conto, importo } = il saldo vero del conto: l'app si allinea
+//                 genere "saldo" { id, genere, conto, importo, differenza? } = il saldo vero del conto: l'app si allinea
+//                 (se il conto non c'è lo crea; con differenza {data, categoria, nota} lo scarto diventa un movimento)
 //   POST /visto   (CHIAVE_SCRIVI) { ids: [...] }                       → segna mail già controllate (ne ricorda 1000)
 //   POST /notifica (CHIAVE_SCRIVI) { titolo, testo, conto }             → la notifica di un pagamento con la carta (dal
 //                 telefono, con MacroDroid): se è un pagamento diventa un movimento con la categoria da indovinare
@@ -64,7 +65,14 @@ function controlla(m) {
     // saldo vero di un conto (da estratto conto): l'app sposta il saldo di partenza perché torni uguale
     const conto = testo(m.conto, 60), importo = Math.round(Number(m.importo) * 100) / 100;
     if (!conto || !isFinite(importo) || Math.abs(importo) > 100000000) return null;
-    return { id, genere: 'saldo', conto, importo, messo: new Date().toISOString() };
+    const out = { id, genere: 'saldo', conto, importo, messo: new Date().toISOString() };
+    // facoltativo: registra la differenza col saldo dell'app come movimento (es. una spesa in contanti mai segnata)
+    if (m.differenza && typeof m.differenza === 'object') {
+      const d = m.differenza, dataD = testo(d.data, 10), categoria = testo(d.categoria, 60);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dataD) || !categoria) return null;
+      out.differenza = { data: dataD, categoria, nota: testo(d.nota, 200) };
+    }
+    return out;
   }
   if (m.genere === 'correzione') {
     const rif = testo(m.rif, 100), categoria = testo(m.categoria, 60);
