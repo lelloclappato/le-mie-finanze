@@ -63,8 +63,8 @@ Scrivi a Claude, nel progetto Second Brain, una spesa come "12,50 Eurospin con T
 in una "cassetta" e l'app la aggiunge da sola tra i movimenti (aggiornando il saldo del conto) la prossima volta
 che la apri con internet. In cima alla pagina compare "Aggiunti da Claude" con l'elenco.
 
-- La cassetta è il Worker Cloudflare **cassetta-finanze** (stesso account del ponte per Google), all'indirizzo
-  `https://cassetta-finanze.debartologabriele2005-e41.workers.dev`. Il codice è in `cassetta/worker.js` e non contiene chiavi.
+- La cassetta è il Worker Cloudflare **cassetta-finanza** (stesso account del ponte per Google), all'indirizzo
+  `https://cassetta-finanza.debartologabriele2005-e41.workers.dev`. Il codice è in `cassetta/worker.js` e non contiene chiavi.
 - Due chiavi segrete, impostate su Cloudflare: `CHIAVE_SCRIVI` (la usa Claude: può solo aggiungere spese) e
   `CHIAVE_LEGGI` (la usa l'app: si inserisce una volta in **Aspetto, backup e altro → Spese da Claude** e resta solo su quel dispositivo,
   fuori da backup e sincronizzazione). Sul secondo dispositivo non serve: i movimenti arrivano con la sincronizzazione.
@@ -74,7 +74,7 @@ che la apri con internet. In cima alla pagina compare "Aggiunti da Claude" con l
 
 Per pubblicarla la prima volta (Cloudflare → menu a sinistra):
 1. **Storage e database → KV → Crea**: nome `cassetta-finanze`.
-2. **Workers e Pages → Crea → Inizia con Hello World**: nome `cassetta-finanze` → Distribuisci → **Modifica codice** →
+2. **Workers e Pages → Crea → Inizia con Hello World**: nome `cassetta-finanza` → Distribuisci → **Modifica codice** →
    incolla `cassetta/worker.js` → Distribuisci.
 3. Nel Worker: **Impostazioni → Associazioni → Aggiungi → Spazio dei nomi KV**: nome variabile `CASSETTA`, spazio `cassetta-finanze`.
 4. Nel Worker: **Impostazioni → Variabili e segreti → Aggiungi**, tipo *Segreto*: `CHIAVE_SCRIVI` e `CHIAVE_LEGGI`.

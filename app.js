@@ -1870,7 +1870,7 @@
   // Gabriele scrive le spese a Claude in chat; Claude le mette in una "cassetta" su Cloudflare
   // (codice in cassetta/worker.js) e l'app le preleva da sola alla prima apertura con internet.
   // La chiave per leggerla resta solo su questo dispositivo (come le chiavi API: niente backup, niente sincronizzazione).
-  var CASSETTA_URL = 'https://cassetta-finanze.debartologabriele2005-e41.workers.dev';
+  var CASSETTA_URL = 'https://cassetta-finanza.debartologabriele2005-e41.workers.dev';
   var cassettaOccupata = false, cassettaUltimo = 0;
 
   // Aggiunge i movimenti arrivati dalla cassetta. Ogni movimento ha un id fisso ("c-…"): se c'è già
