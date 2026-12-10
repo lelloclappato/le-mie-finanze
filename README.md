@@ -79,4 +79,14 @@ Per pubblicarla la prima volta (Cloudflare → menu a sinistra):
 3. Nel Worker: **Impostazioni → Associazioni → Aggiungi → Spazio dei nomi KV**: nome variabile `CASSETTA`, spazio `cassetta-finanze`.
 4. Nel Worker: **Impostazioni → Variabili e segreti → Aggiungi**, tipo *Segreto*: `CHIAVE_SCRIVI` e `CHIAVE_LEGGI`.
 
+Oltre alle spese già fatte, Claude può mettere nella cassetta dei **pagamenti futuri** (per esempio una bolletta
+arrivata per mail che si paga tra qualche giorno): l'app li aggiunge tra i Pagamenti futuri e il giorno della scadenza
+li trasforma da soli in movimenti. Per non proporre doppioni, l'app lascia nella cassetta anche l'elenco dei pagamenti
+futuri e i movimenti degli ultimi 60 giorni (data, importo, categoria, conto, nota).
+
+**Controllo serale della posta**: ogni sera alle 21 un'attività programmata di Claude legge le mail degli ultimi giorni,
+cerca bollette, fatture e ricevute e, se trova qualcosa di nuovo, manda una notifica con quello che ha letto e la proposta
+(segnare la spesa o programmarla). Non scrive niente nella cassetta finché Gabriele non risponde di sì. Le mail già
+controllate sono ricordate nella cassetta (`/visto`), così ognuna viene proposta una volta sola.
+
 Il piano gratuito basta e avanza (100.000 letture e 1.000 scritture al giorno).

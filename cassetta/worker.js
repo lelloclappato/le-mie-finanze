@@ -8,10 +8,14 @@
 // Nel codice non c'è nessuna chiave: questo file può stare su GitHub senza problemi.
 //
 // Cosa accetta (tutto il resto viene rifiutato):
-//   POST /metti   (CHIAVE_SCRIVI) { movimenti: [{ id, data, tipo, importo, categoria, conto, nota }] }
+//   POST /metti   (CHIAVE_SCRIVI) { movimenti: [{ id, genere, data, tipo, importo, categoria, conto, nota }] }
+//                 genere "movimento" (predefinito) = spesa già fatta; "pagamento" = da pagare alla data indicata
+//                 (finisce tra i Pagamenti futuri e il giorno della scadenza l'app lo trasforma in movimento)
 //   POST /togli   (CHIAVE_SCRIVI) { ids: [...] }                       → toglie spese messe per sbaglio
-//   GET  /elenco  (CHIAVE_SCRIVI)                                       → nomi di conti e categorie + spese in attesa
-//   POST /prendi  (CHIAVE_LEGGI)  { conti: [...], categorie: { uscita: [...], entrata: [...] } } → spese in attesa
+//   GET  /elenco  (CHIAVE_SCRIVI)                                       → quello che l'app ha lasciato (conti, categorie,
+//                                                                          pagamenti futuri, movimenti recenti) + spese in attesa + mail già viste
+//   POST /visto   (CHIAVE_SCRIVI) { ids: [...] }                       → segna mail già controllate (ne ricorda 1000)
+//   POST /prendi  (CHIAVE_LEGGI)  { conti, categorie, pagamenti, movimenti } → spese in attesa
 //   POST /fatto   (CHIAVE_LEGGI)  { ids: [...] }                       → l'app le ha aggiunte: si tolgono
 //
 // Come pubblicarlo: vedi "La cassetta delle spese" nel README dell'app.
@@ -57,11 +61,13 @@ function controlla(m) {
   if (isNaN(giorno.getTime()) || giorno.toISOString().slice(0, 10) !== data) return null; // niente 31 febbraio
   const tipo = m.tipo === 'entrata' ? 'entrata' : m.tipo === 'uscita' ? 'uscita' : null;
   if (!tipo) return null;
+  const genere = m.genere === 'pagamento' ? 'pagamento' : (m.genere == null || m.genere === 'movimento') ? 'movimento' : null;
+  if (!genere || (genere === 'pagamento' && tipo !== 'uscita')) return null;
   const importo = Math.round(Number(m.importo) * 100) / 100;
   if (!isFinite(importo) || importo <= 0 || importo > 1000000) return null;
   const categoria = testo(m.categoria, 60);
   if (!categoria) return null;
-  return { id, data, tipo, importo, categoria, conto: testo(m.conto, 60), nota: testo(m.nota, 200), messo: new Date().toISOString() };
+  return { id, genere, data, tipo, importo, categoria, conto: testo(m.conto, 60), nota: testo(m.nota, 200), messo: new Date().toISOString() };
 }
 
 async function inAttesa(env) {
@@ -118,7 +124,19 @@ export default {
     if (pathname === '/elenco' && request.method === 'GET') {
       if (!scrittore) return risposta({ errore: 'chiave' }, 401, origine);
       const info = await env.CASSETTA.get('info', 'json');
-      return risposta({ info: info || null, in_attesa: await inAttesa(env) }, 200, origine);
+      const visti = (await env.CASSETTA.get('visti', 'json')) || [];
+      return risposta({ info: info || null, in_attesa: await inAttesa(env), visti }, 200, origine);
+    }
+
+    if (pathname === '/visto' && request.method === 'POST') {
+      if (!scrittore) return risposta({ errore: 'chiave' }, 401, origine);
+      const corpo = await leggiCorpo(request);
+      const nuovi = corpo && Array.isArray(corpo.ids) ? corpo.ids.filter(i => typeof i === 'string' && /^[A-Za-z0-9_-]{4,100}$/.test(i)).slice(0, 200) : [];
+      if (!nuovi.length) return risposta({ ok: true, visti: 0 }, 200, origine);
+      const visti = (await env.CASSETTA.get('visti', 'json')) || [];
+      const tutti = [...new Set(visti.concat(nuovi))].slice(-1000);
+      await env.CASSETTA.put('visti', JSON.stringify(tutti));
+      return risposta({ ok: true, visti: tutti.length }, 200, origine);
     }
 
     if (pathname === '/prendi' && request.method === 'POST') {
@@ -126,9 +144,17 @@ export default {
       const corpo = await leggiCorpo(request);
       if (corpo && Array.isArray(corpo.conti) && corpo.categorie && typeof corpo.categorie === 'object') {
         const nomi = l => (Array.isArray(l) ? l : []).map(x => testo(x, 60)).filter(Boolean).slice(0, 200);
+        const righe = (l, max) => (Array.isArray(l) ? l : []).slice(0, max).filter(x => x && typeof x === 'object').map(x => {
+          const o = {};
+          for (const k of ['nome', 'data', 'tipo', 'categoria', 'conto', 'nota', 'ricorrenza', 'fino']) if (typeof x[k] === 'string') o[k] = testo(x[k], 100);
+          if (isFinite(Number(x.importo))) o.importo = Math.round(Number(x.importo) * 100) / 100;
+          return o;
+        });
         const info = {
           conti: nomi(corpo.conti),
           categorie: { uscita: nomi(corpo.categorie.uscita), entrata: nomi(corpo.categorie.entrata) },
+          pagamenti: righe(corpo.pagamenti, 200),
+          movimenti: righe(corpo.movimenti, 600),
           aggiornato: new Date().toISOString()
         };
         const vecchio = await env.CASSETTA.get('info');
