@@ -89,4 +89,12 @@ cerca bollette, fatture e ricevute e, se trova qualcosa di nuovo, manda una noti
 (segnare la spesa o programmarla). Non scrive niente nella cassetta finché Gabriele non risponde di sì. Le mail già
 controllate sono ricordate nella cassetta (`/visto`), così ognuna viene proposta una volta sola.
 
+**Pagamenti con la carta, da soli**: sul telefono Android l'app MacroDroid legge le notifiche di Trade Republic e
+ne manda il testo alla cassetta (`/notifica`). La cassetta ricava importo ed esercente e crea il movimento sul conto
+Trade Republic; i bonifici e i pagamenti rifiutati vengono ignorati, e la stessa notifica arrivata due volte conta una volta.
+L'app sceglie la categoria guardando come hai già classificato quell'esercente, poi le parole chiave; se non capisce
+mette "Altro" con la scritta **Categoria da controllare**, e il controllo serale te li elenca. Puoi correggere
+dall'app (tocca il movimento) o rispondendo alla notifica serale: la volta dopo quell'esercente va da solo nella categoria giusta.
+Le ultime 40 notifiche ricevute restano visibili a Claude (`/elenco`, campo `notifiche`) per sistemare la lettura se Trade Republic cambia testo.
+
 Il piano gratuito basta e avanza (100.000 letture e 1.000 scritture al giorno).

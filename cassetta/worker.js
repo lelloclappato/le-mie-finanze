@@ -14,7 +14,11 @@
 //   POST /togli   (CHIAVE_SCRIVI) { ids: [...] }                       → toglie spese messe per sbaglio
 //   GET  /elenco  (CHIAVE_SCRIVI)                                       → quello che l'app ha lasciato (conti, categorie,
 //                                                                          pagamenti futuri, movimenti recenti) + spese in attesa + mail già viste
+//                 genere "correzione" { id, genere, rif, categoria } = cambia la categoria del movimento rif (id nell'app)
 //   POST /visto   (CHIAVE_SCRIVI) { ids: [...] }                       → segna mail già controllate (ne ricorda 1000)
+//   POST /notifica (CHIAVE_SCRIVI) { titolo, testo, conto }             → la notifica di un pagamento con la carta (dal
+//                 telefono, con MacroDroid): se è un pagamento diventa un movimento con la categoria da indovinare
+//                 nell'app; le ultime 40 notifiche ricevute restano in /elenco ("notifiche") per controllo
 //   POST /prendi  (CHIAVE_LEGGI)  { conti, categorie, pagamenti, movimenti } → spese in attesa
 //   POST /fatto   (CHIAVE_LEGGI)  { ids: [...] }                       → l'app le ha aggiunte: si tolgono
 //
@@ -55,6 +59,11 @@ function controlla(m) {
   if (!m || typeof m !== 'object') return null;
   const id = testo(m.id, 64);
   if (!/^[a-z0-9-]{8,64}$/.test(id)) return null;
+  if (m.genere === 'correzione') {
+    const rif = testo(m.rif, 100), categoria = testo(m.categoria, 60);
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(rif) || !categoria) return null;
+    return { id, genere: 'correzione', rif, categoria, messo: new Date().toISOString() };
+  }
   const data = testo(m.data, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(data)) return null;
   const giorno = new Date(data + 'T12:00:00Z');
@@ -67,7 +76,50 @@ function controlla(m) {
   if (!isFinite(importo) || importo <= 0 || importo > 1000000) return null;
   const categoria = testo(m.categoria, 60);
   if (!categoria) return null;
-  return { id, genere, data, tipo, importo, categoria, conto: testo(m.conto, 60), nota: testo(m.nota, 200), messo: new Date().toISOString() };
+  const out = { id, genere, data, tipo, importo, categoria, conto: testo(m.conto, 60), nota: testo(m.nota, 200), messo: new Date().toISOString() };
+  if (m.indovina === true) out.indovina = true;
+  return out;
+}
+
+// ---- notifiche di pagamento dal telefono ----
+// Dal testo di una notifica ("Hai pagato 12,50 € presso EUROSPIN") ricava importo ed esercente.
+function numero(t) {
+  t = t.replace(/\s/g, '');
+  if (t.indexOf(',') > -1) t = t.replace(/\./g, '').replace(',', '.');      // 1.234,56 → 1234.56
+  else if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, '');       // 1.234 → 1234
+  return Number(t);
+}
+const NUM = '(\\d{1,3}(?:[.\\s]\\d{3})*(?:,\\d{1,2})?|\\d+(?:[.,]\\d{1,2})?)';
+const RE_IMPORTO = new RegExp('(?:€|eur)\\s*' + NUM + '|' + NUM + '\\s*(?:€|eur\\b)', 'i');
+function leggiNotifica(titolo, testo) {
+  const tutto = ((titolo || '') + ' · ' + (testo || '')).replace(/\s+/g, ' ').trim();
+  const corpo = (testo || titolo || '').replace(/\s+/g, ' ').trim();
+  if (/rifiutat|declined|non (è )?riuscit|fallit|negat|insufficient/i.test(tutto)) return { esito: 'ignorata', motivo: 'pagamento non riuscito' };
+  if (/bonifico|accredit|ricevut|incoming|stipendio|interess|dividend|saveback|piano d.accumulo|savings plan/i.test(tutto) && !/rimbors|refund/i.test(tutto))
+    return { esito: 'ignorata', motivo: 'non è un pagamento con la carta' };
+  const m = RE_IMPORTO.exec(corpo) || RE_IMPORTO.exec(tutto);
+  if (!m) return { esito: 'ignorata', motivo: 'importo non trovato' };
+  const importo = Math.round(numero(m[1] || m[2]) * 100) / 100;
+  if (!isFinite(importo) || importo <= 0 || importo > 100000) return { esito: 'ignorata', motivo: 'importo strano' };
+  const tipo = /rimbors|refund|stornat/i.test(tutto) ? 'entrata' : 'uscita';
+  // esercente: quello che segue l'importo ("presso X", "da X", "a X"), altrimenti quello che lo precede
+  let dopo = corpo.slice(corpo.indexOf(m[0]) + m[0].length);
+  dopo = dopo.replace(/^\s*(?:€|eur)?\s*(?:presso|da|dal|dalla|al|alla|a|at|to|su|bei|in)\s+/i, '');
+  dopo = dopo.split(/\s+(?:con (?:la )?carta|alle|il giorno|tramite|via)\b|[.!·|]/i)[0].trim();
+  let esercente = dopo;
+  if (!esercente || esercente.length < 2) {
+    esercente = corpo.slice(0, corpo.indexOf(m[0])).replace(/\b(hai |ha )?(pagato|speso|pagamento( con carta)?|acquisto|transazione|addebito)\b/gi, '').replace(/[\s:\-–·|]+$/, '').trim();
+  }
+  esercente = esercente.replace(/\s+/g, ' ').slice(0, 60) || (titolo || 'Pagamento con carta').slice(0, 60);
+  return { esito: 'movimento', importo, tipo, esercente };
+}
+
+async function impronta(testo) {
+  const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(testo));
+  return [...new Uint8Array(h)].slice(0, 12).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+function oggiRoma() {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Rome', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 }
 
 async function inAttesa(env) {
@@ -125,7 +177,35 @@ export default {
       if (!scrittore) return risposta({ errore: 'chiave' }, 401, origine);
       const info = await env.CASSETTA.get('info', 'json');
       const visti = (await env.CASSETTA.get('visti', 'json')) || [];
-      return risposta({ info: info || null, in_attesa: await inAttesa(env), visti }, 200, origine);
+      const notifiche = (await env.CASSETTA.get('notifiche', 'json')) || [];
+      return risposta({ info: info || null, in_attesa: await inAttesa(env), visti, notifiche }, 200, origine);
+    }
+
+    if (pathname === '/notifica' && request.method === 'POST') {
+      if (!scrittore) return risposta({ errore: 'chiave' }, 401, origine);
+      const corpo = await leggiCorpo(request);
+      const titolo = corpo ? testo(corpo.titolo, 300) : '', testoN = corpo ? testo(corpo.testo, 500) : '';
+      if (!titolo && !testoN) return risposta({ errore: 'vuota' }, 400, origine);
+      const letta = leggiNotifica(titolo, testoN);
+      const data = oggiRoma();
+      // la stessa notifica arrivata due volte nello stesso giorno (succede) crea un solo movimento
+      const id = 'n-' + await impronta(data + '|' + titolo + '|' + testoN);
+      let esito = letta.esito;
+      if (letta.esito === 'movimento') {
+        const gia = await env.CASSETTA.get('m:' + id);
+        const fatte = (await env.CASSETTA.get('notifiche', 'json')) || [];
+        if (gia || fatte.some(n => n.id === id && n.esito === 'movimento')) esito = 'doppione';
+        else {
+          const m = controlla({ id, genere: 'movimento', data, tipo: letta.tipo, importo: letta.importo, categoria: 'Altro',
+            conto: corpo && corpo.conto ? corpo.conto : '', nota: letta.esercente, indovina: true });
+          if (!m) esito = 'ignorata';
+          else await env.CASSETTA.put('m:' + id, JSON.stringify(m));
+        }
+      }
+      const registro = (await env.CASSETTA.get('notifiche', 'json')) || [];
+      registro.push({ id, quando: new Date().toISOString(), titolo, testo: testoN, esito, motivo: letta.motivo || '', importo: letta.importo, esercente: letta.esercente });
+      await env.CASSETTA.put('notifiche', JSON.stringify(registro.slice(-40)));
+      return risposta({ ok: true, esito, importo: letta.importo, esercente: letta.esercente, motivo: letta.motivo }, 200, origine);
     }
 
     if (pathname === '/visto' && request.method === 'POST') {
@@ -146,7 +226,8 @@ export default {
         const nomi = l => (Array.isArray(l) ? l : []).map(x => testo(x, 60)).filter(Boolean).slice(0, 200);
         const righe = (l, max) => (Array.isArray(l) ? l : []).slice(0, max).filter(x => x && typeof x === 'object').map(x => {
           const o = {};
-          for (const k of ['nome', 'data', 'tipo', 'categoria', 'conto', 'nota', 'ricorrenza', 'fino']) if (typeof x[k] === 'string') o[k] = testo(x[k], 100);
+          for (const k of ['id', 'nome', 'data', 'tipo', 'categoria', 'conto', 'nota', 'ricorrenza', 'fino']) if (typeof x[k] === 'string') o[k] = testo(x[k], 100);
+          if (x.controllare === true) o.controllare = true;
           if (isFinite(Number(x.importo))) o.importo = Math.round(Number(x.importo) * 100) / 100;
           return o;
         });

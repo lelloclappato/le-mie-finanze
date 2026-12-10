@@ -78,7 +78,7 @@
     ['Vendite online', 'cart'], ['Investimenti', 'moneybag'], ['Vendita titoli', ''], ['Giroconti', ''], ['Altro', '']
   ], 'i').map(function (c) { if (isNeutralDefaultName(c.name, 'entrata')) c.neutral = true; return c; });
 
-  var APP_VERSION = '3.1';
+  var APP_VERSION = '3.2';
   var DATA_VERSION = 2;
   var BACKUP_REMINDER_DAYS = 30;
 
@@ -1400,7 +1400,7 @@
       });
 
       var transactions = state.transactions.map(function (t) {
-        return t.id === id ? Object.assign({}, t, { category: state.editTxCategory, amount: newAmt, type: newType, date: state.editTxDate, note: state.editTxNote, accountId: newAccountId }) : t;
+        return t.id === id ? Object.assign({}, t, { category: state.editTxCategory, amount: newAmt, type: newType, date: state.editTxDate, note: state.editTxNote, accountId: newAccountId, daControllare: false }) : t;
       });
 
       update({ transactions: transactions, accounts: accounts, editingTxId: null });
@@ -1875,6 +1875,26 @@
 
   // Aggiunge i movimenti arrivati dalla cassetta. Ogni movimento ha un id fisso ("c-…"): se c'è già
   // (per esempio portato da un altro dispositivo con la sincronizzazione) non viene aggiunto di nuovo.
+  // Per i pagamenti arrivati dalle notifiche della carta: la categoria si prende da come Gabriele ha già
+  // classificato quell'esercente (il movimento più recente con lo stesso nome), poi dalle parole chiave.
+  // Se non si capisce resta "Altro" e il movimento è segnato "da controllare" (il controllo serale lo ricorda).
+  function chiaveEsercente(nota) {
+    return String(nota || '').toLowerCase().replace(/[0-9*#_.,;:()\/\\-]+/g, ' ').replace(/\s+/g, ' ').trim().split(' ').slice(0, 2).join(' ');
+  }
+  function indovinaCategoria(nota, tipo, tx, lista) {
+    var k = chiaveEsercente(nota);
+    if (k) {
+      var simili = tx.filter(function (t) { return t.type === tipo && !t.daControllare && chiaveEsercente(t.note) === k; })
+        .sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); });
+      if (simili.length && lista.some(function (c) { return c.name === simili[0].category; })) return { nome: simili[0].category, sicura: true };
+    }
+    var g = guessCategory(nota, lista);
+    var d = (' ' + (nota || '') + ' ').toLowerCase();
+    var daParola = Object.keys(CATEGORY_KEYWORDS).some(function (c) { return c === g && CATEGORY_KEYWORDS[c].some(function (w) { return d.indexOf(w) > -1; }); }) ||
+      (g !== 'Altro' && d.indexOf(g.toLowerCase()) > -1);
+    return { nome: g, sicura: daParola };
+  }
+
   function aggiungiDaCassetta(movimenti) {
     var tx = state.transactions.slice(), accounts = state.accounts.slice();
     var exp = state.expenseCategories.slice(), inc = state.incomeCategories.slice();
@@ -1888,11 +1908,29 @@
       // già arrivato (anche come pagamento futuro, o già diventato movimento alla scadenza): si salta
       if (tx.some(function (t) { return t.id === txId || String(t.id).indexOf('auto-' + txId + '-') === 0; })) return;
       if (upcoming.some(function (u) { return u.id === txId; })) return;
+      if (m.genere === 'correzione') {
+        // cambia la categoria di un movimento già nell'app (es. uno "da controllare")
+        var i = tx.findIndex(function (t) { return t.id === m.rif; });
+        if (i === -1) return;
+        var vecchio = tx[i];
+        var listaC = vecchio.type === 'entrata' ? inc : exp;
+        var c = listaC.find(function (x) { return stesso(x.name, m.categoria); });
+        if (!c) { c = { id: uid(), name: String(m.categoria).trim(), color: CATEGORY_PALETTE[listaC.length % CATEGORY_PALETTE.length], icon: '' }; listaC.push(c); }
+        tx[i] = Object.assign({}, vecchio, { category: c.name, daControllare: false });
+        aggiunti.push({ nota: (vecchio.note || vecchio.category) + ' → ' + c.name, importo: vecchio.amount, tipo: vecchio.type, conto: '', correzione: true });
+        return;
+      }
       var pagamento = m.genere === 'pagamento';
       var tipo = pagamento ? 'uscita' : (m.tipo === 'entrata' ? 'entrata' : 'uscita');
       var importo = round2(m.importo);
       if (!(importo > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(m.data || '')) return;
       var lista = tipo === 'entrata' ? inc : exp;
+      var controllare = false;
+      if (m.indovina) {
+        var ind = indovinaCategoria(m.nota, tipo, tx, lista);
+        m = Object.assign({}, m, { categoria: ind.nome });
+        controllare = !ind.sicura;
+      }
       var cat = lista.find(function (c) { return stesso(c.name, m.categoria); });
       if (!cat) {
         cat = { id: uid(), name: String(m.categoria || 'Altro').trim() || 'Altro', color: CATEGORY_PALETTE[lista.length % CATEGORY_PALETTE.length], icon: '' };
@@ -1910,8 +1948,10 @@
       if (accId) {
         accounts = accounts.map(function (a) { return a.id === accId ? Object.assign({}, a, { balance: round2(a.balance + (tipo === 'entrata' ? importo : -importo)) }) : a; });
       }
-      tx.push({ id: txId, category: cat.name, amount: importo, type: tipo, date: m.data, note: m.nota || '', accountId: accId, daClaude: true });
-      aggiunti.push({ nota: m.nota || cat.name, importo: importo, tipo: tipo, conto: acc ? acc.name : '' });
+      var nuovo = { id: txId, category: cat.name, amount: importo, type: tipo, date: m.data, note: m.nota || '', accountId: accId, daClaude: true };
+      if (controllare) nuovo.daControllare = true;
+      tx.push(nuovo);
+      aggiunti.push({ nota: (m.nota || cat.name) + (m.indovina ? ' (' + cat.name + (controllare ? ', da controllare' : '') + ')' : ''), importo: importo, tipo: tipo, conto: acc ? acc.name : '' });
     });
     return { tx: tx, accounts: accounts, exp: exp, inc: inc, upcoming: upcoming, aggiunti: aggiunti, ids: ids };
   }
@@ -1946,7 +1986,7 @@
       }),
       movimenti: state.transactions.filter(function (t) { return String(t.date) >= limite; })
         .sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); }).slice(0, 600)
-        .map(function (t) { return { data: t.date, tipo: t.type, importo: t.amount, categoria: t.category, conto: nomeConto(t.accountId), nota: t.note || '' }; })
+        .map(function (t) { return { id: String(t.id), data: t.date, tipo: t.type, importo: t.amount, categoria: t.category, conto: nomeConto(t.accountId), nota: t.note || '', controllare: !!t.daControllare }; })
     }).then(function (r) {
       if (r.stato === 401) { cassettaOccupata = false; update({ cassettaStato: 'La chiave non è giusta: controllala nelle impostazioni.' }); return; }
       if (r.stato !== 200 || !Array.isArray(r.j.movimenti)) { cassettaOccupata = false; update({ cassettaStato: 'La cassetta non risponde bene (' + r.stato + '): riprovo più tardi.' }); return; }
@@ -1963,7 +2003,9 @@
       update(p);
       // solo dopo averli salvati si tolgono dalla cassetta; se questo passo non riesce, al prossimo giro
       // tornano ma vengono saltati perché il loro id è già tra i movimenti
-      return chiamaCassetta('/fatto', { ids: esito.ids }).then(function () { cassettaOccupata = false; }, function () { cassettaOccupata = false; });
+      // dopo aver aggiunto qualcosa si rimanda subito l'elenco aggiornato (così il controllo serale vede i "da controllare")
+      var ancora = esito.aggiunti.length > 0;
+      return chiamaCassetta('/fatto', { ids: esito.ids }).then(function () { cassettaOccupata = false; if (ancora) controllaCassetta(true); }, function () { cassettaOccupata = false; });
     }).catch(function () {
       cassettaOccupata = false;
       update({ cassettaStato: 'Non riesco a raggiungere la cassetta: riprovo alla prossima apertura.' });
@@ -1974,6 +2016,7 @@
     var a = s.cassettaAvviso;
     if (!a || !a.length) return '';
     var righe = a.slice(0, 6).map(function (m) {
+      if (m.correzione) return '<li>Categoria corretta: ' + esc(m.nota) + '</li>';
       return '<li>' + esc(m.nota) + ' &middot; <strong>' + (m.tipo === 'entrata' ? '+' : '−') + fmt(m.importo) + '</strong>' + (m.conto ? ' <span class="muted">(' + esc(m.conto) + ')</span>' : '') +
         (m.scadenza ? ' <span class="muted">&middot; programmato per il ' + esc(fmtDate(m.scadenza)) + '</span>' : '') + '</li>';
     }).join('') + (a.length > 6 ? '<li class="muted">e altri ' + (a.length - 6) + '</li>' : '');
@@ -2231,7 +2274,7 @@
       var amountFmt = (t.type === 'entrata' ? '+' : '-') + fmt(t.amount);
       var color = neutral ? 'var(--muted)' : (t.type === 'entrata' ? ACCENT : NEGATIVE);
       var acc = t.accountId ? s.accounts.find(function (a) { return a.id === t.accountId; }) : null;
-      var subtitle = fmtDate(t.date) + (acc ? ' &middot; ' + esc(acc.name) : '') + ' &middot; ' + esc(t.note || '—') + (neutral ? ' &middot; <span title="Giroconto o compravendita titoli: aggiorna il saldo ma non conta come spesa o entrata">fuori dai totali</span>' : '');
+      var subtitle = (t.daControllare ? '<span style="color:' + WARN + ';font-weight:600;">Categoria da controllare</span> &middot; ' : '') + fmtDate(t.date) + (acc ? ' &middot; ' + esc(acc.name) : '') + ' &middot; ' + esc(t.note || '—') + (neutral ? ' &middot; <span title="Giroconto o compravendita titoli: aggiorna il saldo ma non conta come spesa o entrata">fuori dai totali</span>' : '');
       return '<div class="list-row"><button data-action="start-edit-tx" data-id="' + t.id + '" style="background:none;border:none;cursor:pointer;padding:0;text-align:left;display:flex;align-items:center;gap:10px;">' + avatarHtml(meta, 30) +
         '<div><div style="font-size:14px;font-weight:500;color:var(--ink);">' + esc(t.category) + '</div><div class="muted" style="font-size:12px;">' + subtitle + '</div></div></button>' +
         '<div style="display:flex;align-items:center;gap:12px;"><div style="font-size:14px;font-weight:600;color:' + color + ';">' + amountFmt + '</div>' +
