@@ -47,7 +47,7 @@ function chiaveDa(request) {
 }
 
 const testo = (v, max) => typeof v === 'string' ? v.trim().slice(0, max) : '';
-export function controlla(m) {
+function controlla(m) {
   if (!m || typeof m !== 'object') return null;
   const id = testo(m.id, 64);
   if (!/^[a-z0-9-]{8,64}$/.test(id)) return null;
