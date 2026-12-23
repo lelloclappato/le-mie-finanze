@@ -3,12 +3,13 @@
 // modifica pubblicata su GitHub compare alla prima apertura), la cache serve solo offline.
 // Il numero va cambiato solo quando si modifica questo file.
 const PREFIX = 'le-mie-finanze-';
-const CACHE_NAME = PREFIX + 'v5';
+const CACHE_NAME = PREFIX + 'v6';
 const ASSETS = [
   './',
   './index.html',
   './style.css',
   './app.js',
+  './librerie/anime-5.0.1.umd.min.js',
   './sincronizzazione.js',
   './sincro/sincro.js',
   './sincro/registro.js',
@@ -70,7 +71,8 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
   if (url.origin === self.location.origin) {
-    event.respondWith(networkFirst(event.request));
+    // le librerie hanno la versione nel nome: non cambiano mai, si prendono subito dalla cache
+    event.respondWith(url.pathname.indexOf('/librerie/') > -1 ? cacheFirst(event.request) : networkFirst(event.request));
   } else if (CACHEABLE_HOSTS.indexOf(url.hostname) > -1) {
     event.respondWith(cacheFirst(event.request));
   }

@@ -57,6 +57,15 @@ Il codice è in `sincro/` (uguale in tutte le mie app: `registro.js` capisce cos
 (cosa si sincronizza in questa app). L'ID client OAuth del progetto Google Cloud "Le mie app" è in `sincronizzazione.js`:
 è pubblico. Il *client secret* non serve e non va mai messo nel codice.
 
+## Interfaccia e animazioni (dalla v4.0)
+
+- Quattro sezioni nella barra in basso (Riepilogo, Movimenti, Conti, Futuri) e il pulsante + per aggiungere un movimento da ovunque. L'elenco è in `VISTE` in `app.js`.
+- Tutti i moduli si aprono in un pannello dal basso: `foglioAperto()` decide quale mostrare, `App.chiudiFoglio()` li chiude tutti. "Elimina" sta dentro il pannello della voce.
+- Il giorno di un nuovo movimento parte da quello che si sta guardando: `dataDelPeriodo()`.
+- Ciò che si trascina col dito usa `molla()` (in `app.js`), perché può essere fermato e invertito a metà. Numeri, barre, linee ed elenchi usano [Anime.js](https://animejs.com) 5.0.1 (licenza MIT), copiata in `librerie/` così funziona anche senza internet.
+- Con "riduci movimento" attivo sul telefono, o se la libreria non si carica, l'app resta uguale ma ferma.
+- Le date dei pagamenti si leggono con `giornoLocale()`: `new Date('2026-12-23')` in Italia è l'una di notte, e un pagamento in scadenza oggi veniva registrato il giorno dopo.
+
 ## Saldi dei conti (dalla v3.3)
 
 Il saldo di un conto non è più un numero salvato che ogni operazione sposta: è sempre **saldo di partenza + entrate − uscite**
