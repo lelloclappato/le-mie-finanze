@@ -184,10 +184,12 @@
   var LIVE_FIELDS = { customFrom: true, customTo: true };
 
   var state = defaultState();
+  var ultimoTesto = null; // l'ultimo testo letto o scritto da questa finestra (vedi riallinea)
 
   (function load() {
     try {
       var raw = window.localStorage.getItem(STORAGE_KEY);
+      ultimoTesto = raw;
       if (raw) {
         var saved = JSON.parse(raw);
         PERSIST_KEYS.forEach(function (k) {
@@ -345,10 +347,30 @@
       updateHistorySnapshot();
       var data = {};
       PERSIST_KEYS.forEach(function (k) { data[k] = state[k]; });
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      var testo = JSON.stringify(data);
+      window.localStorage.setItem(STORAGE_KEY, testo);
+      ultimoTesto = testo;
     } catch (e) { return; }
     try { dopoSalvataggio(); } catch (e) { /* la sincronizzazione non deve mai impedire di salvare */ }
   }
+
+  // Se nel browser ci sono dati diversi dagli ultimi letti o scritti qui, li ha cambiati un'altra finestra
+  // (la dashboard "La mia giornata", o questa stessa app aperta due volte): si rileggono, altrimenti il prossimo
+  // salvataggio cancellerebbe quelle modifiche. Sul telefono le pagine in secondo piano possono non ricevere
+  // l'avviso "storage": per questo si controlla anche quando si torna qui.
+  function riallinea() {
+    var raw = window.localStorage.getItem(STORAGE_KEY), saved = null;
+    if (raw === null || raw === ultimoTesto) return;
+    try { saved = JSON.parse(raw); } catch (e) { return; }
+    if (!saved || !Array.isArray(saved.accounts) || !Array.isArray(saved.transactions)) return;
+    ultimoTesto = raw;
+    PERSIST_KEYS.forEach(function (k) { if (saved[k] !== undefined) state[k] = saved[k]; });
+    migrate();
+    if (document.readyState !== 'loading') ridisegnaConCalma();
+  }
+  window.addEventListener('storage', function (e) { if (e.key === STORAGE_KEY || e.key === null) riallinea(); });
+  window.addEventListener('pageshow', riallinea);
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') riallinea(); });
 
   // ---------- ponte con la sincronizzazione (sincronizzazione.js, un modulo a parte) ----------
   // La sincronizzazione legge e sostituisce solo i dati salvati (PERSIST_KEYS), mai lo stato dello schermo
